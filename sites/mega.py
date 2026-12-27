@@ -9,6 +9,7 @@ import json
 import os
 import re
 import struct
+import urllib.error
 import urllib.request
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -52,6 +53,19 @@ def resolve(link):
 
 def is_quota(reason):
     return "status=509" in reason
+
+
+def quota_seconds(url, size):
+    """MEGA says it when it refuses the whole file, which is what aria2 asks for."""
+    request = urllib.request.Request(url, headers={"Range": f"bytes=0-{size - 1}"})
+    try:
+        urllib.request.urlopen(request, timeout=30).close()
+    except urllib.error.HTTPError as error:
+        left = error.headers.get("X-MEGA-Time-Left", "")
+        return int(left) if left.isdecimal() else None
+    except OSError:
+        pass
+    return None
 
 
 def finish(source, target, link, size):
