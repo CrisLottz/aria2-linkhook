@@ -82,6 +82,8 @@ class FakeMega(http.server.BaseHTTPRequestHandler):
     def reply(self, code, body):
         self.send_response(code)
         self.send_header("Content-Length", str(len(body)))
+        if code == 509:  # without this, the hook would wait an hour and the test would fail
+            self.send_header("X-MEGA-Time-Left", "3")
         self.end_headers()
         self.wfile.write(body)
 
@@ -167,7 +169,7 @@ class HookTest(unittest.TestCase):
             f"on-download-complete={(REPO / f'on_complete.{end}').as_posix()}",
             f"on-download-error={(REPO / f'on_error.{end}').as_posix()}"]), encoding="utf-8")
         env = dict(os.environ, ARIA2_CONF=str(conf), LINKHOOK_STATE=str(cls.state),
-                   LINKHOOK_MEGA_API=f"{base}/cs", LINKHOOK_QUOTA_WAIT="4",
+                   LINKHOOK_MEGA_API=f"{base}/cs", LINKHOOK_QUOTA_MARGIN="1",
                    LINKHOOK_RETRY_WAIT="0.3", PYTHONDONTWRITEBYTECODE="1", no_proxy="127.0.0.1")
         aria2 = subprocess.Popen(["aria2c", f"--conf-path={conf}"], env=env,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

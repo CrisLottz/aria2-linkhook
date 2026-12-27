@@ -7,6 +7,8 @@ A site module has:
   finish(source, target, link, size)
                           turns the downloaded file into the final one and checks it
   is_quota(reason)        True if aria2's error message means the site's quota ran out
+  quota_seconds(url, size)
+                          seconds until the quota renews, or None if the site does not say
 """
 import re
 

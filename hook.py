@@ -6,7 +6,8 @@ aria2 runs this when a download completes or fails (arguments: event, gid).
 2. When that file completes, the hook decrypts and verifies it.
 3. If it fails (temporary URLs expire), it asks for a new URL and resumes.
 4. If the site's transfer quota runs out, the download stays paused in the UI
-   with a label and is tried again every hour, for a day. After a restart, press play on it.
+   with a label and is tried again when the site says it renews, or
+   every hour if it does not say. After a restart, press play on it.
 Other downloads are left alone. Problems go to hook.log and to a .txt next to
 the file.
 """
@@ -29,7 +30,8 @@ STATE = Path(os.environ.get("LINKHOOK_STATE", ARIA2 / "linkhook"))
 PENDING = STATE / "pending"
 MAX_RETRIES = 3
 RETRY_WAIT = float(os.environ.get("LINKHOOK_RETRY_WAIT", 3))  # seconds, longer each time
-QUOTA_WAIT = float(os.environ.get("LINKHOOK_QUOTA_WAIT", 3600))
+QUOTA_WAIT = 3600  # when the site does not say how long
+QUOTA_MARGIN = float(os.environ.get("LINKHOOK_QUOTA_MARGIN", 30))
 MAX_WAITS = 24
 
 
@@ -175,7 +177,9 @@ def retry(gid, job):
         time.sleep(RETRY_WAIT * job["retries"])
     url = site.resolve(job["link"])["url"]
     if quota:  # the UI shows no reason for a pause, only the file name
-        next_try = time.strftime("%H.%M", time.localtime(time.time() + QUOTA_WAIT))
+        left = site.quota_seconds(url, job["size"])
+        job["wait"] = QUOTA_WAIT if left is None else min(left, 24 * 3600) + QUOTA_MARGIN
+        next_try = time.strftime("%H.%M", time.localtime(time.time() + job["wait"]))
         rename_partial(job, f"[quota used up, next try {next_try}] {without_label(job['out'])}")
     new = queue(job, url, pause=quota)
     rpc("removeDownloadResult", gid)
@@ -187,8 +191,10 @@ def retry(gid, job):
 def wait_for_quota(gid, job):
     """Sleep, then swap the paused download for one with a fresh URL (they expire)."""
     job_file = PENDING / f"{gid}.json"
+    wait = job["wait"]
     for _ in range(MAX_WAITS):
-        time.sleep(QUOTA_WAIT)
+        time.sleep(wait)
+        wait = QUOTA_WAIT
         status = status_of(gid)
         if status == "removed":  # deleted from the UI's list
             job_file.unlink(missing_ok=True)

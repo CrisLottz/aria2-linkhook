@@ -70,7 +70,7 @@ Then paste a complete link in your aria2 UI, including the part after the `#`.
 If something goes wrong:
 
 - **The temporary URL expired:** it gets a new one and resumes, up to 3 times.
-- **The site's transfer quota ran out:** the download stays paused in your list as `[quota used up, next try 06.11] name.zip…` and is tried again every hour, for a day. It waits for the quota; it does not get around it. Press play to try sooner, or delete it to cancel.
+- **The site's transfer quota ran out:** the download stays paused in your list as `[quota used up, next try 06.11] name.zip…` and is tried again when the site says the quota renews, or every hour if it does not say. It waits for the quota; it does not get around it. Press play to try sooner, or delete it to cancel.
 - **Anything else:** it leaves a `Download error - name.txt` next to the download.
 
 While decrypting, it needs free space for a second copy of the file. The log and the waiting downloads are in `~/.aria2/linkhook`. They hold file names and link keys, so check them before sharing.
