@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      # Actions are pinned to a commit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install aria2 and cryptography (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          choco install aria2 -y --no-progress
+          python -m pip install -r requirements.txt
+      - name: Install aria2 and cryptography (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y aria2 python3-cryptography
+      - name: Tests (Windows)
+        if: runner.os == 'Windows'
+        run: python -m unittest -v
+      - name: Tests (Linux)
+        if: runner.os == 'Linux'
+        run: /usr/bin/python3 -m unittest -v
