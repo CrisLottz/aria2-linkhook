@@ -6,12 +6,13 @@ aria2 runs this when a download completes or fails (arguments: event, gid).
 2. When that file completes, the hook decrypts and verifies it.
 3. If it fails (temporary URLs expire), it asks for a new URL and resumes.
 4. If the site's transfer quota runs out, the download stays paused in the UI
-   and is tried again every hour, for a day. After a restart, press play on it.
+   with a label and is tried again every hour, for a day. After a restart, press play on it.
 Other downloads are left alone. Problems go to hook.log and to a .txt next to
 the file.
 """
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -127,6 +128,20 @@ def publish(part, folder, name):
         return final
 
 
+def rename_partial(job, out):
+    """Change the name the UI shows, keeping what is already downloaded."""
+    folder = Path(job["dir"])
+    for suffix in ("", ".aria2"):
+        old = folder / (job["out"] + suffix)
+        if old.exists():
+            old.rename(folder / (out + suffix))
+    job["out"] = out
+
+
+def without_label(out):
+    return re.sub(r"^\[quota used up, next try [\d.]+\] ", "", out)
+
+
 def finish(job):
     folder = Path(job["dir"])
     source = folder / job["out"]
@@ -158,7 +173,11 @@ def retry(gid, job):
     else:
         job["retries"] += 1
         time.sleep(RETRY_WAIT * job["retries"])
-    new = queue(job, site.resolve(job["link"])["url"], pause=quota)
+    url = site.resolve(job["link"])["url"]
+    if quota:  # the UI shows no reason for a pause, only the file name
+        next_try = time.strftime("%H.%M", time.localtime(time.time() + QUOTA_WAIT))
+        rename_partial(job, f"[quota used up, next try {next_try}] {without_label(job['out'])}")
+    new = queue(job, url, pause=quota)
     rpc("removeDownloadResult", gid)
     log(f"quota used up, waiting ({job['waits']}) {job['name']}" if quota
         else f"retry {job['retries']} {job['name']}")
@@ -187,6 +206,7 @@ def wait_for_quota(gid, job):
         if status_of(gid) == "removed":
             break
         time.sleep(0.1)
+    rename_partial(job, without_label(job["out"]))
     queue(job, url)
     job_file.unlink(missing_ok=True)
     log(f"trying again {job['name']}")
