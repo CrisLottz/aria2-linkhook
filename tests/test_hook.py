@@ -231,6 +231,9 @@ class HookTest(unittest.TestCase):
 
     def test_quota_pauses_then_resumes(self):
         self.assertTrue(self.stopped, "not shown as paused")
+        self.assertRegex(Path(self.stopped["files"][0]["path"]).name,
+                         r"^\[quota used up, next try \d\d\.\d\d\] quota\.zip\.")
+        self.assertEqual(list(self.out.glob("*quota.zip.*")), [], "partial files left behind")
         self.check("QQQQQQQQ")
         self.assertLess(FakeMega.sent, 50_000_000, "started over instead of resuming")
 
