@@ -27,7 +27,7 @@
 </p>
 
 > [!NOTE]
-> **Work in progress.** The tests run a real aria2 against a fake MEGA. A complete download from the real MEGA through the hook is still to be confirmed ([#1](https://github.com/CrisLottz/aria2-linkhook/issues/1)).
+> **Work in progress.** Complete downloads from the real MEGA work. Resuming on its own after the real transfer quota runs out is still to be confirmed ([#13](https://github.com/CrisLottz/aria2-linkhook/issues/13)).
 
 ## Sites
 
@@ -81,7 +81,8 @@ Each site is one module in [`sites/`](sites). [`sites/__init__.py`](sites/__init
 
 ## Roadmap
 
-- [ ] Confirm complete downloads from the real MEGA ([#1](https://github.com/CrisLottz/aria2-linkhook/issues/1))
+- [x] Confirm complete downloads from the real MEGA ([#1](https://github.com/CrisLottz/aria2-linkhook/issues/1))
+- [ ] Confirm that a real quota wait resumes ([#13](https://github.com/CrisLottz/aria2-linkhook/issues/13))
 - [ ] Use your own MEGA account, optional ([#2](https://github.com/CrisLottz/aria2-linkhook/issues/2))
 - [ ] More sites ([#3](https://github.com/CrisLottz/aria2-linkhook/issues/3))
 - [ ] Continue waiting downloads after a restart ([#4](https://github.com/CrisLottz/aria2-linkhook/issues/4))

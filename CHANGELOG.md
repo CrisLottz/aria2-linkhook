@@ -1,6 +1,6 @@
 # Changelog
 
-One entry per version, newest first. No version is tagged yet: 0.1.0 comes once real downloads are tested from start to finish ([#1](https://github.com/CrisLottz/aria2-linkhook/issues/1)).
+One entry per version, newest first. No version is tagged yet: 0.1.0 comes once a real quota wait is seen to resume ([#13](https://github.com/CrisLottz/aria2-linkhook/issues/13)).
 
 ## Unreleased
 
