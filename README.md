@@ -27,7 +27,7 @@
 </p>
 
 > [!NOTE]
-> **Work in progress.** Complete downloads from the real MEGA work. Resuming on its own after the real transfer quota runs out is still to be confirmed ([#13](https://github.com/CrisLottz/aria2-linkhook/issues/13)).
+> **Work in progress.** Complete downloads from the real MEGA work. Resuming on its own after the transfer quota runs out is tested against a fake MEGA, restarts included; with the real one it is still to be confirmed ([#13](https://github.com/CrisLottz/aria2-linkhook/issues/13)).
 
 ## Sites
 
@@ -55,7 +55,16 @@ You need [aria2](https://aria2.github.io) running with RPC enabled, and Python 3
    on-download-error=C:/path/to/aria2-linkhook/on_error.cmd
    ```
 
-3. Restart aria2.
+3. So that downloads waiting for a quota continue after a restart, make aria2 keep its list, and run `on_start.cmd` (`on_start.sh` on Linux) after whatever starts aria2, for example in the same startup script. It leaves at once if nothing is waiting.
+
+   ```
+   input-file=C:/path/to/aria2.session
+   save-session=C:/path/to/aria2.session
+   ```
+
+   aria2 does not start if the `input-file` does not exist: create it empty the first time.
+
+4. Restart aria2.
 
 The hook looks for `~/.aria2/aria2-rpc.conf` and then `~/.aria2/aria2.conf`. If yours is somewhere else, set the `ARIA2_CONF` environment variable to its path. It reads the RPC port and secret from that file and only uses them to talk to aria2 on your own PC.
 
@@ -70,7 +79,7 @@ Then paste a complete link in your aria2 UI, including the part after the `#`.
 If something goes wrong:
 
 - **The temporary URL expired:** it gets a new one and resumes, up to 3 times.
-- **The site's transfer quota ran out:** the download stays paused in your list as `[quota used up, next try 06.11] name.zip…` and is tried again when the site says the quota renews, or every hour if it does not say. It waits for the quota; it does not get around it. Press play to try sooner, or delete it to cancel.
+- **The site's transfer quota ran out:** the download stays paused in your list as `[quota used up, next try 06.11] name.zip…` and is tried again when the site says the quota renews, or every hour if it does not say. It waits for the quota; it does not get around it. The time is saved, so the wait goes on after a restart. Press play to try sooner, or delete it to cancel.
 - **Anything else:** it leaves a `Download error - name.txt` next to the download.
 
 While decrypting, it needs free space for a second copy of the file. The log and the waiting downloads are in `~/.aria2/linkhook`. They hold file names and link keys, so check them before sharing.
@@ -85,7 +94,7 @@ Each site is one module in [`sites/`](sites). [`sites/__init__.py`](sites/__init
 - [ ] Confirm that a real quota wait resumes ([#13](https://github.com/CrisLottz/aria2-linkhook/issues/13))
 - [ ] Use your own MEGA account, optional ([#2](https://github.com/CrisLottz/aria2-linkhook/issues/2))
 - [ ] More sites ([#3](https://github.com/CrisLottz/aria2-linkhook/issues/3))
-- [ ] Continue waiting downloads after a restart ([#4](https://github.com/CrisLottz/aria2-linkhook/issues/4))
+- [x] Continue waiting downloads after a restart ([#4](https://github.com/CrisLottz/aria2-linkhook/issues/4))
 - [ ] Clean up after a deleted download ([#5](https://github.com/CrisLottz/aria2-linkhook/issues/5))
 - [ ] An installer, and a demo in this README ([#6](https://github.com/CrisLottz/aria2-linkhook/issues/6))
 
