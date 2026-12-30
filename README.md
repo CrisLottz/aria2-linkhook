@@ -1,9 +1,13 @@
+<p align="center">
+  <img src="docs/brand/aria2-linkhook_logo_512.png" alt="The aria2-linkhook logo: a striped fish hook with an eye in its ring, on cardboard" width="140">
+</p>
+
 <h1 align="center">aria2-linkhook</h1>
 
 <p align="center">
   <b>Paste a link to a download page in aria2 and get the real file.</b><br>
-  Some sites hand aria2 a small web page instead of the download.<br>
-  This hook notices, queues the real file in the same list, then decrypts and verifies it.
+  Many links open a web page with a download button, and aria2 saves that page.<br>
+  This hook notices, queues the real file in the same list and verifies it.
 </p>
 
 <p align="center">
@@ -19,12 +23,34 @@
 </p>
 
 <p align="center">
+  <a href="#what-is-aria2-and-what-does-this-add">What it is</a> ·
+  <a href="#sites">Sites</a> ·
   <a href="#set-it-up">Set it up</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#add-a-site">Add a site</a> ·
   <a href="#roadmap">Roadmap</a> ·
   <a href="CHANGELOG.md">Changelog</a>
 </p>
+
+<p align="center">
+  <a href="https://github.com/CrisLottz/aria2-linkhook/releases/download/demo-v1/aria2_linkhook_demo_en.mp4"><img src="docs/demo/demo.gif" width="820" alt="Animated preview: without the hook, aria2 saves a 186 KB web page called telescope-data.zip; with the hook, the same link downloads the real file of 180 MB"></a>
+</p>
+
+<p align="center"><b><a href="https://github.com/CrisLottz/aria2-linkhook/releases/download/demo-v1/aria2_linkhook_demo_en.mp4">▶ Watch the demo with sound</a></b> (1:26, MP4)<br><sub>The real aria2, AriaNg and this hook, with invented files served by <a href="docs/demo">a fake web</a>.</sub></p>
+
+## What is aria2, and what does this add?
+
+**[aria2](https://aria2.github.io)** is a free, open-source download engine. It has no window of its own: it works in the background, and you give it links from the command line, from a web page such as [AriaNg](https://github.com/mayswind/AriaNg) or from a browser extension. Compared with downloading in the browser:
+
+- **Several connections per file.** It downloads many parts at once, which helps when a server limits the speed of each connection.
+- **It resumes.** After a cut or a restart it goes on from where it was.
+- **One list for everything,** with a queue and speed limits, that goes on with the browser closed.
+
+**Its limit:** aria2 downloads exactly what a link points to. The links people share from MEGA, Dropbox or the Internet Archive open a page with a download button, so aria2 saves the page: a `telescope-data.zip` of 186 KB that is not a zip.
+
+**What this project adds:** aria2 can run a program when a download ends, and aria2-linkhook is that program. It recognizes the page, asks the site for the real file and puts it in the same list, with aria2's connections and resuming. Then it checks that the file arrived intact, and decrypts it if it comes from MEGA. You keep pasting links in the window you already use.
+
+It does not open what is closed to you: paywalls, logins, captchas and download quotas are respected. When a quota runs out, it waits.
 
 > [!NOTE]
 > **Work in progress.** Complete downloads from the real MEGA work. Resuming on its own after the transfer quota runs out is tested against a fake MEGA, restarts included; with the real one it is still to be confirmed ([#13](https://github.com/CrisLottz/aria2-linkhook/issues/13)).
@@ -108,7 +134,7 @@ Each site is one module in [`sites/`](sites). [`sites/__init__.py`](sites/__init
 - [ ] Sites that need your own key ([#16](https://github.com/CrisLottz/aria2-linkhook/issues/16)): Google Drive, pixeldrain, Gofile and [others](https://github.com/CrisLottz/aria2-linkhook/issues/3)
 - [x] Continue waiting downloads after a restart ([#4](https://github.com/CrisLottz/aria2-linkhook/issues/4))
 - [ ] Clean up after a deleted download ([#5](https://github.com/CrisLottz/aria2-linkhook/issues/5))
-- [ ] An installer, and a demo in this README ([#6](https://github.com/CrisLottz/aria2-linkhook/issues/6))
+- [ ] An installer ([#6](https://github.com/CrisLottz/aria2-linkhook/issues/6))
 
 ## Development
 
@@ -123,19 +149,19 @@ The tests start their own aria2 and fake versions of the sites with random files
 <table>
   <tr>
     <td width="33%" valign="top">
+      <a href="https://github.com/CrisLottz/wifi-recon-audit"><img src="https://raw.githubusercontent.com/CrisLottz/wifi-recon-audit/main/docs/brand/wifi-recon-audit_social_preview.jpg" alt="wifi-recon-audit"></a><br>
+      <a href="https://github.com/CrisLottz/wifi-recon-audit"><b>wifi-recon-audit</b></a><br>
+      See every device on your Wi-Fi and what it leaves open.
+    </td>
+    <td width="33%" valign="top">
+      <a href="https://github.com/CrisLottz/win10-hdd-optimizer"><img src="https://raw.githubusercontent.com/CrisLottz/win10-hdd-optimizer/main/docs/brand/win10-hdd-optimizer_social_preview.jpg" alt="win10-hdd-optimizer"></a><br>
+      <a href="https://github.com/CrisLottz/win10-hdd-optimizer"><b>win10-hdd-optimizer</b></a><br>
+      Windows 10 on a hard drive, without what keeps the disk busy.
+    </td>
+    <td width="33%" valign="top">
       <a href="https://github.com/CrisLottz/herdr-dashboard"><img src="https://raw.githubusercontent.com/CrisLottz/herdr-dashboard/main/docs/brand/herdr-dashboard_social_preview.jpg" alt="herdr-dashboard"></a><br>
       <a href="https://github.com/CrisLottz/herdr-dashboard"><b>herdr-dashboard</b></a><br>
       A Herdr plugin: your agents, dev ports, worktrees and system stats, live.
-    </td>
-    <td width="33%" valign="top">
-      <a href="https://github.com/CrisLottz/wayfinder"><img src="https://raw.githubusercontent.com/CrisLottz/wayfinder/main/docs/brand/wayfinder_social_preview.jpg" alt="Wayfinder"></a><br>
-      <a href="https://github.com/CrisLottz/wayfinder"><b>Wayfinder</b></a><br>
-      A local voice agent for the Windows desktop.
-    </td>
-    <td width="33%" valign="top">
-      <a href="https://github.com/CrisLottz/vaultscapes"><img src="https://raw.githubusercontent.com/CrisLottz/vaultscapes/main/docs/brand/vaultscapes_social_preview.jpg" alt="Vaultscapes"></a><br>
-      <a href="https://github.com/CrisLottz/vaultscapes"><b>Vaultscapes</b></a><br>
-      Your Obsidian vault as a galaxy, a brain or a synoptic chart.
     </td>
   </tr>
 </table>
