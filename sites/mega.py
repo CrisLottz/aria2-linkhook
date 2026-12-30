@@ -68,7 +68,7 @@ def quota_seconds(url, size):
     return None
 
 
-def finish(source, target, link, size):
+def finish(source, target, link, hash):  # MEGA's check comes inside the key
     aes, nonce, mac = _split_key(link["key"])
     ctr = Cipher(algorithms.AES(aes), modes.CTR(nonce + bytes(8))).decryptor()
     ecb = Cipher(algorithms.AES(aes), modes.ECB()).encryptor()

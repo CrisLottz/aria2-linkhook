@@ -150,6 +150,8 @@ def wait_until(check, seconds=30):
 class Aria2Test(unittest.TestCase):
     """A real aria2 of its own, with the hook set up as the README says."""
 
+    web = FakeMega
+
     @classmethod
     def prepare(cls, quota_margin=1):
         FakeMega.blocked, FakeMega.sent = True, 0
@@ -158,7 +160,7 @@ class Aria2Test(unittest.TestCase):
         root = Path(temp.name)
         cls.out, cls.state = root / "out", root / "state"
         cls.out.mkdir()
-        server = Server(("127.0.0.1", 0), FakeMega)
+        server = Server(("127.0.0.1", 0), cls.web)
         cls.addClassCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         base = f"http://127.0.0.1:{server.server_port}"
@@ -168,7 +170,7 @@ class Aria2Test(unittest.TestCase):
         cls.conf, session = root / "aria2.conf", root / "aria2.session"
         session.touch()
         cls.conf.write_text("\n".join([
-            f"dir={cls.out.as_posix()}", "continue=true", "split=16", "min-split-size=1M",
+            f"dir={cls.out.as_posix()}", "split=16", "min-split-size=1M",
             "max-connection-per-server=16", "file-allocation=none", "max-tries=2",
             "max-concurrent-downloads=20", f"http-proxy={base}", "enable-rpc=true",
             f"rpc-listen-port={cls.port}", "rpc-secret=test",
@@ -179,6 +181,7 @@ class Aria2Test(unittest.TestCase):
         cls.env = dict(os.environ, ARIA2_CONF=str(cls.conf), LINKHOOK_STATE=str(cls.state),
                        LINKHOOK_MEGA_API=f"{base}/cs", LINKHOOK_QUOTA_MARGIN=str(quota_margin),
                        LINKHOOK_RETRY_WAIT="0.3", LINKHOOK_POLL="0.3",
+                       LINKHOOK_SCHEME="http", http_proxy=base,
                        PYTHONDONTWRITEBYTECODE="1", no_proxy="127.0.0.1")
         cls.start_aria2()
 
