@@ -1,13 +1,14 @@
 """aria2 hook: turns links to download pages into real downloads.
 
 aria2 runs this when a download completes or fails (arguments: event, gid).
+Whatever starts aria2 also runs it once, with the argument "start".
 1. A link from a known site first downloads as a small web page. The hook spots
    it and queues the real file in the same aria2, so your aria2 UI shows it.
 2. When that file completes, the hook decrypts and verifies it.
 3. If it fails (temporary URLs expire), it asks for a new URL and resumes.
 4. If the site's transfer quota runs out, the download stays paused in the UI
    with a label and is tried again when the site says it renews, or
-   every hour if it does not say. After a restart, press play on it.
+   every hour if it does not say. The time is saved, so it survives a restart.
 Other downloads are left alone. Problems go to hook.log and to a .txt next to
 the file.
 """
@@ -33,6 +34,8 @@ RETRY_WAIT = float(os.environ.get("LINKHOOK_RETRY_WAIT", 3))  # seconds, longer 
 QUOTA_WAIT = 3600  # when the site does not say how long
 QUOTA_MARGIN = float(os.environ.get("LINKHOOK_QUOTA_MARGIN", 30))
 MAX_WAITS = 24
+POLL = float(os.environ.get("LINKHOOK_POLL", 15))  # seconds between looks at what is waiting
+MAX_LOST = 10  # looks without an answer before deciding that aria2 is closed
 
 
 def log(text):
@@ -81,20 +84,38 @@ def status_of(gid):
         return "removed"
 
 
+def save_session():
+    """aria2 saves its list once a minute. If the PC shuts down before that, it
+    forgets what was just queued, so ask it to save now."""
+    try:
+        rpc("saveSession")
+    except urllib.error.HTTPError:  # aria2 runs without save-session
+        pass
+
+
+def save_job(gid, job):
+    """Replace the file in one step: another hook process may be reading it."""
+    temp = PENDING / f"{gid}.tmp"
+    temp.write_text(json.dumps(job), encoding="utf-8")
+    os.replace(temp, PENDING / f"{gid}.json")
+
+
 def queue(job, url, pause=False):
-    """Save the job before adding it: a fast download could finish first."""
+    """Save the job before adding it: a fast download could finish first. One that
+    waits is saved after: until aria2 has it, it would look deleted from the list."""
     gid = secrets.token_hex(8)
-    job_file = PENDING / f"{gid}.json"
-    job_file.write_text(json.dumps(job), encoding="utf-8")
+    if not pause:
+        save_job(gid, job)
     try:
         rpc("addUri", [url], {"gid": gid, "dir": job["dir"], "out": job["out"], "continue": "true",
                               "auto-file-renaming": "false", "split": "4",
                               "max-connection-per-server": "4",
                               "pause": "true" if pause else "false"})
     except BaseException:
-        job_file.unlink()
+        (PENDING / f"{gid}.json").unlink(missing_ok=True)
         raise
-    return gid
+    if pause:
+        save_job(gid, job)
 
 
 # --- steps -------------------------------------------------------------------
@@ -113,6 +134,7 @@ def start(gid, page, key, uri):
            "retries": 0, "waits": 0}, file["url"])
     page.unlink()
     rpc("removeDownloadResult", gid)
+    save_session()
     log(f"queued {file['name']}")
 
 
@@ -161,7 +183,7 @@ def finish(job):
 
 
 def retry(gid, job):
-    """Queue a failed download again. Returns its new gid if it must wait for the quota."""
+    """Queue a failed download again, paused if it must wait for the quota."""
     site = SITES[job["site"]]
     reason = rpc("tellStatus", gid, ["errorMessage"]).get("errorMessage", "")
     quota = site.is_quota(reason)
@@ -178,62 +200,134 @@ def retry(gid, job):
     url = site.resolve(job["link"])["url"]
     if quota:  # the UI shows no reason for a pause, only the file name
         left = site.quota_seconds(url, job["size"])
-        job["wait"] = QUOTA_WAIT if left is None else min(left, 24 * 3600) + QUOTA_MARGIN
-        next_try = time.strftime("%H.%M", time.localtime(time.time() + job["wait"]))
+        wait = QUOTA_WAIT if left is None else min(left, 24 * 3600) + QUOTA_MARGIN
+        job["until"] = time.time() + wait
+        next_try = time.strftime("%H.%M", time.localtime(job["until"]))
         rename_partial(job, f"[quota used up, next try {next_try}] {without_label(job['out'])}")
-    new = queue(job, url, pause=quota)
+    queue(job, url, pause=quota)
     rpc("removeDownloadResult", gid)
+    save_session()
     log(f"quota used up, waiting ({job['waits']}) {job['name']}" if quota
         else f"retry {job['retries']} {job['name']}")
-    return new if quota else None
 
 
-def wait_for_quota(gid, job):
-    """Sleep, then swap the paused download for one with a fresh URL (they expire)."""
-    job_file = PENDING / f"{gid}.json"
-    wait = job["wait"]
-    for _ in range(MAX_WAITS):
-        time.sleep(wait)
-        wait = QUOTA_WAIT
-        status = status_of(gid)
-        if status == "removed":  # deleted from the UI's list
-            job_file.unlink(missing_ok=True)
-        if status != "paused":  # deleted, or the user already pressed play
-            return
+# --- waiting for a quota -------------------------------------------------------
+
+def waiting():
+    """Every download that waits for a quota, whichever process paused it: {gid: job}."""
+    jobs = {}
+    for file in PENDING.glob("*.json"):
         try:
-            url = SITES[job["site"]].resolve(job["link"])["url"]
-            break
-        except (SiteError, OSError) as error:  # for example, no internet right now
-            log(f"still waiting {job['name']}: {error}")
-    else:
+            job = json.loads(file.read_text("utf-8"))
+        except (OSError, ValueError):  # it finished just now, or a power cut damaged it
+            continue
+        if "until" in job:
+            jobs[file.stem] = job
+    return jobs
+
+
+def attend(gid, job):
+    """When its time comes, swap a paused download for one with a fresh URL (they expire)."""
+    job_file, name, status = PENDING / f"{gid}.json", job["name"], status_of(gid)
+    if status == "removed":
+        job_file.unlink(missing_ok=True)
+        log(f"not in the list anymore, stopped waiting {name}")
+        return
+    if status != "paused":  # the user pressed play: from here on it is a normal download
+        del job["until"]
+        if job_file.exists():
+            save_job(gid, job)
+        log(f"resumed by hand, stopped waiting {name}")
+        return
+    if time.time() < job["until"]:
+        return
+    try:
+        url = SITES[job["site"]].resolve(job["link"])["url"]
+    except (SiteError, OSError) as error:  # for example, no internet right now
+        job["waits"] += 1
+        if job["waits"] > MAX_WAITS:
+            del job["until"]
+            report(job["dir"], name, f"stopped waiting for the quota. Paste the link again later. {error}")
+        else:
+            job["until"] = time.time() + QUOTA_WAIT
+            log(f"still waiting {name}: {error}")
+        save_job(gid, job)
         return
     rpc("forceRemove", gid)
     for _ in range(50):  # two downloads must never write the same file
         if status_of(gid) == "removed":
             break
         time.sleep(0.1)
-    rename_partial(job, without_label(job["out"]))
-    queue(job, url)
+    del job["until"]
+    try:
+        rename_partial(job, without_label(job["out"]))
+        queue(job, url)
+        log(f"trying again {name}")
+    except Exception as error:  # it is not in the list anymore, so tell the user
+        report(job["dir"], name, error)
     job_file.unlink(missing_ok=True)
-    log(f"trying again {job['name']}")
+    save_session()
+
+
+def lock():
+    """An open file only one process can hold, or None. The system frees it if we die."""
+    file = open(STATE / "waiting.lock", "a")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        file.close()
+        return None
+    return file
+
+
+def look_after():
+    """Attend every waiting download until none is left. False if aria2 is closed.
+
+    It compares clock times instead of sleeping until the next try, so a PC that
+    was suspended or restarted does not delay it."""
+    lost = 0
+    while jobs := waiting():
+        try:
+            for gid, job in jobs.items():
+                attend(gid, job)
+            lost = 0
+        except OSError as error:
+            lost += 1
+            if lost == MAX_LOST:
+                log(f"aria2 does not answer, {len(jobs)} still waiting until it starts: {error}")
+                return False
+        time.sleep(POLL)
+    return True
+
+
+def watch():
+    """One process at a time looks after everything that waits; the others leave."""
+    while waiting():
+        guard = lock()
+        if not guard:
+            return
+        with guard:
+            if not look_after():
+                return
 
 
 def main(event, gid):
-    PENDING.mkdir(parents=True, exist_ok=True)
     job_file = PENDING / f"{gid}.json"
     if job_file.exists():
         job = json.loads(job_file.read_text("utf-8"))
-        waiting = None
         try:
             if event == "complete":
                 finish(job)
             else:
-                waiting = retry(gid, job)
+                retry(gid, job)
         except Exception as error:
             report(job["dir"], job["name"], error)
         job_file.unlink()
-        if waiting:
-            wait_for_quota(waiting, job)
     elif event == "complete":
         files = rpc("tellStatus", gid, ["files"])["files"]
         uri = next((u["uri"] for u in files[0]["uris"] if sites.find(u["uri"])), None)
@@ -246,7 +340,10 @@ def main(event, gid):
 
 
 if __name__ == "__main__":
+    PENDING.mkdir(parents=True, exist_ok=True)
     try:
-        main(sys.argv[1], sys.argv[2])
+        if sys.argv[1] != "start":
+            main(sys.argv[1], sys.argv[2])
+        watch()
     except Exception:
         log(traceback.format_exc())

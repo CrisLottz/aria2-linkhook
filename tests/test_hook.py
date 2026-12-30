@@ -7,6 +7,7 @@ import http.server
 import json
 import os
 import re
+import signal
 import socket
 import struct
 import subprocess
@@ -17,11 +18,13 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
+import hook  # noqa: E402
 from sites import mega, safe_name  # noqa: E402
 
 
@@ -63,6 +66,7 @@ FILES = {
     "EEEEEEEE": FakeFile("expired.zip", 3_000_000),
     "CCCCCCCC": FakeFile("damaged.zip", 400_000),
     "QQQQQQQQ": FakeFile("quota.zip", 60_000_000),
+    "QBBBBBBB": FakeFile("played.zip", 5_000_000),
     "RRRRRRRR": FakeFile("deleted.zip", 400_000),
     "XXXXXXXX": FakeFile("broken.zip", 400_000),
     "TTTTTTTT": FakeFile("taken.zip", 400_000),
@@ -121,7 +125,7 @@ class FakeMega(http.server.BaseHTTPRequestHandler):
                     self.close_connection = True
                     return
                 cls.sent += 65536
-                time.sleep(0.004)
+                time.sleep(0.05 if handle[1] == "B" else 0.004)
             self.wfile.write(data[offset:min(offset + 65536, last + 1)])
 
     def over_quota(self):
@@ -143,15 +147,17 @@ def wait_until(check, seconds=30):
     return None
 
 
-class HookTest(unittest.TestCase):
+class Aria2Test(unittest.TestCase):
+    """A real aria2 of its own, with the hook set up as the README says."""
+
     @classmethod
-    def setUpClass(cls):
+    def prepare(cls, quota_margin=1):
+        FakeMega.blocked, FakeMega.sent = True, 0
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         cls.addClassCleanup(temp.cleanup)
         root = Path(temp.name)
         cls.out, cls.state = root / "out", root / "state"
         cls.out.mkdir()
-        (cls.out / "taken.zip").write_text("mine")
         server = Server(("127.0.0.1", 0), FakeMega)
         cls.addClassCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -159,25 +165,55 @@ class HookTest(unittest.TestCase):
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             cls.port = free.getsockname()[1]
-        end = "cmd" if os.name == "nt" else "sh"
-        conf = root / "aria2.conf"
-        conf.write_text("\n".join([
+        cls.conf, session = root / "aria2.conf", root / "aria2.session"
+        session.touch()
+        cls.conf.write_text("\n".join([
             f"dir={cls.out.as_posix()}", "continue=true", "split=16", "min-split-size=1M",
             "max-connection-per-server=16", "file-allocation=none", "max-tries=2",
             "max-concurrent-downloads=20", f"http-proxy={base}", "enable-rpc=true",
             f"rpc-listen-port={cls.port}", "rpc-secret=test",
-            f"on-download-complete={(REPO / f'on_complete.{end}').as_posix()}",
-            f"on-download-error={(REPO / f'on_error.{end}').as_posix()}"]), encoding="utf-8")
-        env = dict(os.environ, ARIA2_CONF=str(conf), LINKHOOK_STATE=str(cls.state),
-                   LINKHOOK_MEGA_API=f"{base}/cs", LINKHOOK_QUOTA_MARGIN="1",
-                   LINKHOOK_RETRY_WAIT="0.3", PYTHONDONTWRITEBYTECODE="1", no_proxy="127.0.0.1")
-        aria2 = subprocess.Popen(["aria2c", f"--conf-path={conf}"], env=env,
+            f"input-file={session.as_posix()}", f"save-session={session.as_posix()}",
+            "save-session-interval=60",
+            f"on-download-complete={cls.script('on_complete')}",
+            f"on-download-error={cls.script('on_error')}"]), encoding="utf-8")
+        cls.env = dict(os.environ, ARIA2_CONF=str(cls.conf), LINKHOOK_STATE=str(cls.state),
+                       LINKHOOK_MEGA_API=f"{base}/cs", LINKHOOK_QUOTA_MARGIN=str(quota_margin),
+                       LINKHOOK_RETRY_WAIT="0.3", LINKHOOK_POLL="0.3",
+                       PYTHONDONTWRITEBYTECODE="1", no_proxy="127.0.0.1")
+        cls.start_aria2()
+
+    @staticmethod
+    def script(name):
+        return (REPO / f"{name}.{'cmd' if os.name == 'nt' else 'sh'}").as_posix()
+
+    @classmethod
+    def start_aria2(cls):
+        aria2 = subprocess.Popen(["aria2c", f"--conf-path={cls.conf}"], env=cls.env,
+                                 start_new_session=True,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         cls.addClassCleanup(aria2.wait, 10)
         cls.addClassCleanup(aria2.terminate)
         if not wait_until(cls.is_up, 10):
             raise RuntimeError("aria2 did not start")
-        cls.scenario()
+        cls.aria2 = aria2
+
+    @classmethod
+    def crash(cls):
+        """End aria2 and the hooks it started at once, like a PC that shuts down."""
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(cls.aria2.pid)],
+                           stdout=subprocess.DEVNULL, check=True)
+        else:
+            os.killpg(cls.aria2.pid, signal.SIGKILL)
+        cls.aria2.wait(10)
+
+    @classmethod
+    def add(cls, handle):
+        cls.rpc("addUri", [f"http://mega.nz/file/{handle}#{FILES[handle].key}"])
+
+    @classmethod
+    def log(cls):
+        return (cls.state / "hook.log").read_text("utf-8")
 
     @classmethod
     def rpc(cls, method, *params):
@@ -199,12 +235,21 @@ class HookTest(unittest.TestCase):
         return next((d for d in cls.rpc("tellWaiting", 0, 50)
                      if d["status"] == "paused" and name in d["files"][0]["path"]), None)
 
+    def check(self, handle, name=None):
+        file = FILES[handle]
+        self.assertTrue((self.out / (name or file.name)).read_bytes() == file.plain)
+
+
+class HookTest(Aria2Test):
     @classmethod
-    def scenario(cls):
-        links = [f"http://mega.nz/file/{handle}#{file.key}" for handle, file in FILES.items()]
-        links += [f"http://mega.nz/file/DDDDDDDD#{FILES['AAAAAAAA'].key}",
-                  "http://mega.nz/file/KKKKKKKK", "http://example.com/normal.txt"]
-        for link in links:
+    def setUpClass(cls):
+        cls.prepare()
+        (cls.out / "taken.zip").write_text("mine")
+        for handle in FILES:
+            if handle != "QBBBBBBB":
+                cls.add(handle)
+        for link in (f"http://mega.nz/file/DDDDDDDD#{FILES['AAAAAAAA'].key}",
+                     "http://mega.nz/file/KKKKKKKK", "http://example.com/normal.txt"):
             cls.rpc("addUri", [link])
         cls.deleted = wait_until(lambda: cls.paused("deleted.zip"))
         if cls.deleted:
@@ -216,10 +261,6 @@ class HookTest(unittest.TestCase):
 
     def note(self, label):
         return (self.out / f"Download error - {label}.txt").read_text("utf-8")
-
-    def check(self, handle, name=None):
-        file = FILES[handle]
-        self.assertTrue((self.out / (name or file.name)).read_bytes() == file.plain)
 
     def test_downloads_and_decrypts(self):
         self.check("AAAAAAAA")
@@ -243,6 +284,7 @@ class HookTest(unittest.TestCase):
         self.assertTrue(self.deleted, "not shown as paused")
         self.assertFalse((self.out / "deleted.zip").exists())
         self.assertEqual(list((self.state / "pending").iterdir()), [])
+        self.assertIn("not in the list anymore, stopped waiting deleted.zip", self.log())
 
     def test_damaged_file_is_rejected(self):
         self.assertIn("integrity", self.note("damaged.zip"))
@@ -255,6 +297,93 @@ class HookTest(unittest.TestCase):
 
     def test_other_downloads_are_left_alone(self):
         self.assertEqual((self.out / "normal.txt").read_text(), "hello")
+
+
+class RestartTest(Aria2Test):
+    """The PC shuts down while two downloads wait for the quota."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prepare(quota_margin=7)
+        for handle in ("QQQQQQQQ", "QBBBBBBB"):
+            cls.add(handle)
+            if not wait_until(lambda: cls.paused(FILES[handle].name)):
+                raise RuntimeError("it did not stop for the quota")
+        cls.crash()
+        FakeMega.blocked, FakeMega.sent = False, 0  # the quota renews with the PC off
+        cls.start_aria2()
+        cls.listed = [cls.paused("quota.zip"), cls.paused("played.zip")]
+        cls.watcher = subprocess.Popen([cls.script("on_start")], env=cls.env)
+        cls.addClassCleanup(cls.watcher.wait, 30)
+        time.sleep(1)
+        cls.early = cls.paused("quota.zip")
+        if cls.listed[1]:
+            cls.rpc("unpause", cls.listed[1]["gid"])
+        wait_until(lambda: (cls.out / "quota.zip").exists() and (cls.out / "played.zip").exists())
+
+    def test_the_list_survives(self):
+        self.assertTrue(all(self.listed), "aria2 forgot them")
+
+    def test_the_wait_goes_on_and_ends(self):
+        self.assertTrue(self.early, "it did not wait for the time the site gave")
+        self.check("QQQQQQQQ")
+        self.assertLess(FakeMega.sent, 50_000_000, "started over instead of resuming")
+        self.assertIn("trying again quota.zip", self.log())
+
+    def test_play_ends_the_wait(self):
+        self.check("QBBBBBBB")
+        self.assertIn("resumed by hand, stopped waiting played.zip", self.log())
+        self.assertNotIn("trying again played.zip", self.log())
+
+    def test_nothing_is_left_behind(self):
+        self.assertEqual(self.watcher.wait(10), 0)
+        self.assertEqual(list((self.state / "pending").iterdir()), [])
+        self.assertNotIn("Traceback", self.log())
+
+
+class WaitTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name)
+        (self.state / "pending").mkdir()
+        patch = mock.patch.multiple(hook, STATE=self.state, PENDING=self.state / "pending", POLL=0,
+                                    rpc=mock.Mock(side_effect=ConnectionRefusedError("closed")))
+        patch.start()
+        self.addCleanup(patch.stop)
+        hook.save_job("a" * 16, {"name": "a.zip", "until": 0})
+
+    def test_aria2_closed_keeps_the_download_and_says_so(self):
+        hook.watch()
+        self.assertEqual(len(hook.waiting()), 1)
+        self.assertIn("1 still waiting until it starts", (self.state / "hook.log").read_text("utf-8"))
+
+    def test_a_paused_download_is_in_the_list_before_its_file(self):
+        def rpc(method, *params):
+            self.assertEqual(len(hook.waiting()), 1, "it would look deleted")
+        with mock.patch.object(hook, "rpc", rpc):
+            hook.queue({"dir": "", "out": "", "until": 1}, "http://x", pause=True)
+        self.assertEqual(len(hook.waiting()), 2)
+
+    def test_a_failed_swap_leaves_a_note(self):
+        def rpc(method, *params):
+            if method == "addUri":
+                raise ConnectionResetError("no luck")
+            return {"status": "removed" if self.gone else "paused"} if method == "tellStatus" \
+                else setattr(self, "gone", True)
+        self.gone = False
+        hook.save_job("a" * 16, {"name": "a.zip", "until": 0, "dir": str(self.state), "out": "a.enc",
+                                 "site": "mega", "link": {}})
+        with mock.patch.object(hook, "rpc", rpc), \
+                mock.patch.object(mega, "resolve", return_value={"url": "http://x"}):
+            hook.watch()
+        self.assertIn("no luck", (self.state / "Download error - a.zip.txt").read_text("utf-8"))
+        self.assertEqual(list((self.state / "pending").iterdir()), [])
+
+    def test_only_one_process_looks_after_them(self):
+        with hook.lock():
+            hook.watch()
+        hook.rpc.assert_not_called()
 
 
 class LinkTest(unittest.TestCase):
