@@ -4,7 +4,8 @@ aria2 runs this when a download completes or fails (arguments: event, gid).
 Whatever starts aria2 also runs it once, with the argument "start".
 1. A link from a known site first downloads as a small web page. The hook spots
    it and queues the real file in the same aria2, so your aria2 UI shows it.
-2. When that file completes, the hook decrypts and verifies it.
+2. When that file completes, the hook verifies it, decrypts it if the site encrypts
+   its files, and gives it its name.
 3. If it fails (temporary URLs expire), it asks for a new URL and resumes.
 4. If the site's transfer quota runs out, the download stays paused in the UI
    with a label and is tried again when the site says it renews, or
@@ -35,6 +36,7 @@ QUOTA_WAIT = 3600  # when the site does not say how long
 QUOTA_MARGIN = float(os.environ.get("LINKHOOK_QUOTA_MARGIN", 30))
 MAX_WAITS = 24
 POLL = float(os.environ.get("LINKHOOK_POLL", 15))  # seconds between looks at what is waiting
+MAX_PAGE = 5_000_000  # bytes; the pages of some sites are over 300 KB
 MAX_LOST = 10  # looks without an answer before deciding that aria2 is closed
 
 
@@ -44,7 +46,7 @@ def log(text):
 
 
 def report(folder, label, error):
-    log(f"ERROR {label}: {error}")
+    log(f"ERROR {label}: {str(error).splitlines()[0]}")
     note = Path(folder) / f"Download error - {label}.txt"
     note.write_text(f"{label}: {error}\n", encoding="utf-8")
 
@@ -121,16 +123,18 @@ def queue(job, url, pause=False):
 # --- steps -------------------------------------------------------------------
 
 def is_page(path):
-    if not path.is_file() or path.stat().st_size > 100_000:
+    if not path.is_file() or path.stat().st_size > MAX_PAGE:
         return False
-    return b"<html" in path.read_bytes()[:500].lower()
+    with open(path, "rb") as file:
+        return b"<html" in file.read(2000).lower()
 
 
 def start(gid, page, key, uri):
     link = SITES[key].parse(uri)
     file = SITES[key].resolve(link)
     queue({"site": key, "link": link, "name": file["name"], "size": file["size"],
-           "dir": str(page.parent), "out": f"{file['name']}.{secrets.token_hex(3)}.{key}.enc",
+           "hash": file.get("hash"), "dir": str(page.parent),
+           "out": f"{file['name']}.{secrets.token_hex(3)}.part",
            "retries": 0, "waits": 0}, file["url"])
     page.unlink()
     rpc("removeDownloadResult", gid)
@@ -138,7 +142,7 @@ def start(gid, page, key, uri):
     log(f"queued {file['name']}")
 
 
-def publish(part, folder, name):
+def publish(done, folder, name):
     """Give the finished file its name without ever replacing another one."""
     base, n = Path(name), 0
     while True:
@@ -148,7 +152,7 @@ def publish(part, folder, name):
         except FileExistsError:
             n += 1
             continue
-        os.replace(part, final)
+        os.replace(done, final)
         return final
 
 
@@ -169,16 +173,16 @@ def without_label(out):
 def finish(job):
     folder = Path(job["dir"])
     source = folder / job["out"]
-    part = source.with_suffix(".part")
+    done = source.with_suffix(".done")
     try:
-        if source.stat().st_size != job["size"]:
+        if job["size"] is not None and source.stat().st_size != job["size"]:
             raise SiteError("the downloaded size does not match")
-        SITES[job["site"]].finish(source, part, job["link"], job["size"])
+        SITES[job["site"]].finish(source, done, job["link"], job.get("hash"))
     except BaseException:
-        part.unlink(missing_ok=True)
+        done.unlink(missing_ok=True)
         raise
-    final = publish(part, folder, job["name"])
-    source.unlink()
+    final = publish(done, folder, job["name"])
+    source.unlink(missing_ok=True)
     log(f"saved and verified {final}")
 
 
@@ -337,6 +341,7 @@ def main(event, gid):
                 start(gid, page, sites.find(uri), uri)
             except Exception as error:
                 report(page.parent, page.name, error)
+                page.unlink(missing_ok=True)  # it can be called file.zip and not be one
 
 
 if __name__ == "__main__":
