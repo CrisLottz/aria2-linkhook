@@ -212,6 +212,13 @@ class Aria2Test(unittest.TestCase):
         cls.rpc("addUri", [f"http://mega.nz/file/{handle}#{FILES[handle].key}"])
 
     @classmethod
+    def wait_for(cls, *names):
+        """The name alone is not enough: the hook reserves it before the file is in place."""
+        pending = cls.state / "pending"
+        wait_until(lambda: all((cls.out / name).exists() for name in names)
+                   and not any(pending.iterdir()))
+
+    @classmethod
     def log(cls):
         return (cls.state / "hook.log").read_text("utf-8")
 
@@ -256,8 +263,7 @@ class HookTest(Aria2Test):
             cls.rpc("forceRemove", cls.deleted["gid"])
         cls.stopped = wait_until(lambda: cls.paused("quota.zip"))
         FakeMega.blocked, FakeMega.sent = False, 0  # the quota renews
-        pending = cls.state / "pending"
-        wait_until(lambda: (cls.out / "quota.zip").exists() and not any(pending.iterdir()))
+        cls.wait_for("quota.zip")
 
     def note(self, label):
         return (self.out / f"Download error - {label}.txt").read_text("utf-8")
@@ -319,7 +325,7 @@ class RestartTest(Aria2Test):
         cls.early = cls.paused("quota.zip")
         if cls.listed[1]:
             cls.rpc("unpause", cls.listed[1]["gid"])
-        wait_until(lambda: (cls.out / "quota.zip").exists() and (cls.out / "played.zip").exists())
+        cls.wait_for("quota.zip", "played.zip")
 
     def test_the_list_survives(self):
         self.assertTrue(all(self.listed), "aria2 forgot them")
